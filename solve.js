@@ -2,8 +2,8 @@
 // Source studied and adapted: program/generator/vendor/makefun-diff/index.js in the competition kit
 // (MIT, Copyright (c) 2026 make.fun), itself derived from jsdiff 9.0.0's Myers line diff.
 // hello: one batch of edit orders keeps every diagonal in its own slot, without per-path objects.
-// Every distinct line is interned once across both texts, so equality is one integer comparison;
-// the greedy search keeps just one x per diagonal and a compact trace for backtracking.
+// Each distinct line is interned once over both texts, so equality stays a single integer comparison;
+// the greedy search retains only one x per diagonal plus a compact trace used for backtracking.
 
 const FORMAT = 'makefun-diff/1';
 const CONTEXT = 3;
@@ -12,34 +12,49 @@ const DELETE = 1;
 const INSERT = 2;
 const OP = ['=', '-', '+'];
 
-/** A text's lines, each with its "\n" (the last one without), and their shared interning ids. */
+/** Line offsets of a text together with shared intern ids; strings are built only for distinct lines. */
 function tokenize(text, intern) {
-  const parts = text.split('\n');
-  const last = parts.length - 1;
-  const lines = new Array(last + (parts[last] !== '' ? 1 : 0));
-  const ids = new Int32Array(lines.length);
-  let count = 0;
-  for (let i = 0; i < last; i++) {
-    const line = parts[i] + '\n';
-    lines[count] = line;
-    let id = intern.get(line);
-    if (id === undefined) {
-      id = intern.size;
-      intern.set(line, id);
+  const starts = [];
+  const ends = [];
+  const ids = [];
+  const len = text.length;
+  let pos = 0;
+  while (pos < len) {
+    let nl = text.indexOf('\n', pos);
+    if (nl < 0) nl = len;
+    const end = nl < len ? nl + 1 : len;
+    let h = 2166136261;
+    for (let i = pos; i < end; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619);
     }
-    ids[count++] = id;
-  }
-  if (parts[last] !== '') {
-    const line = parts[last];
-    lines[count] = line;
-    let id = intern.get(line);
-    if (id === undefined) {
-      id = intern.size;
-      intern.set(line, id);
+    h >>>= 0;
+    let bucket = intern.map.get(h);
+    let id = -1;
+    if (bucket !== undefined) {
+      for (let j = 0; j < bucket.length; j++) {
+        const entry = bucket[j];
+        const str = entry.str;
+        let same = str.length === end - pos;
+        for (let i = 0; same && i < str.length; i++) {
+          if (str.charCodeAt(i) !== text.charCodeAt(pos + i)) same = false;
+        }
+        if (same) { id = entry.id; break; }
+      }
+    } else {
+      bucket = [];
+      intern.map.set(h, bucket);
     }
-    ids[count++] = id;
+    if (id < 0) {
+      id = intern.n++;
+      bucket.push({ id, str: text.slice(pos, end) });
+    }
+    starts.push(pos);
+    ends.push(end);
+    ids.push(id);
+    pos = end;
   }
-  return { lines, ids, length: count };
+  return { text, starts, ends, ids: Int32Array.from(ids), length: ids.length };
 }
 
 /** The greedy Myers search on the middle lines: x per diagonal, with a trace of x and direction per d. */
@@ -104,7 +119,7 @@ function search(a, b, prefix, n, m) {
 
 /** Append a line to the patch, with a "%" line after a line that ended its file without a newline. */
 function pushLine(out, t, op, idx) {
-  const line = t.lines[idx];
+  const line = t.text.slice(t.starts[idx], t.ends[idx]);
   if (line.charCodeAt(line.length - 1) === 10) out.push(`${OP[op]}${line}`);
   else out.push(`${OP[op]}${line}\n%\n`);
 }
@@ -114,7 +129,7 @@ export function run(input) {
   if (input === null || typeof input !== 'object' || typeof input.old !== 'string' || typeof input.new !== 'string') {
     throw new TypeError('makefun-diff: the input is { old, new }, two strings');
   }
-  const intern = new Map();
+  const intern = { map: new Map(), n: 0 };
   const a = tokenize(input.old, intern);
   const b = tokenize(input.new, intern);
   const n = a.length;
